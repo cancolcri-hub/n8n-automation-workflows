@@ -1,0 +1,237 @@
+{
+  "name": "Instagram — Keyword DM Automático",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "instagram-webhook",
+        "options": {}
+      },
+      "id": "webhook-verify",
+      "name": "Verificación webhook Meta",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 200],
+      "webhookId": "instagram-webhook",
+      "notes": "Meta envía GET para verificar el webhook. Responder con hub.challenge."
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "instagram-webhook",
+        "options": {}
+      },
+      "id": "webhook-receive",
+      "name": "Recibir evento Instagram",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 360],
+      "webhookId": "instagram-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query['hub.challenge'] }}"
+      },
+      "id": "respond-verify",
+      "name": "Responder hub.challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [480, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\n\n// Extraer el evento de comentario\nconst entries = body.entry || [];\nconst results = [];\n\nfor (const entry of entries) {\n  const changes = entry.changes || [];\n  for (const change of changes) {\n    if (change.field === 'comments') {\n      const value = change.value;\n      const commentText = (value.text || '').toUpperCase().trim();\n      const commenterId = value.from?.id;\n      const commentId = value.id;\n      const mediaId = value.media?.id;\n      const timestamp = value.timestamp || Date.now();\n\n      // Detectar keyword\n      let keyword = null;\n      let responseType = null;\n\n      if (commentText.includes('AUTOMATIZAR')) {\n        keyword = 'AUTOMATIZAR';\n        responseType = 'checklist';\n      } else if (commentText.includes('PROCESO')) {\n        keyword = 'PROCESO';\n        responseType = 'proceso';\n      } else if (commentText.includes('DEMO')) {\n        keyword = 'DEMO';\n        responseType = 'demo';\n      }\n\n      if (keyword && commenterId) {\n        results.push({\n          keyword,\n          responseType,\n          commenterId,\n          commentId,\n          mediaId,\n          timestamp,\n          commentText: value.text\n        });\n      }\n    }\n  }\n}\n\nreturn results;"
+      },
+      "id": "parse-comment",
+      "name": "Parsear comentario y detectar keyword",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.keyword }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "isNotEmpty" }
+            }
+          ]
+        }
+      },
+      "id": "filter-keyword",
+      "name": "¿Tiene keyword activa?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 360]
+    },
+    {
+      "parameters": {
+        "operation": "select",
+        "schema": "public",
+        "table": "instagram_dm_log",
+        "filterType": "manual",
+        "conditions": {
+          "conditions": [
+            {
+              "keyName": "commenter_id",
+              "keyValue": "={{ $json.commenterId }}"
+            },
+            {
+              "keyName": "keyword",
+              "keyValue": "={{ $json.keyword }}"
+            }
+          ]
+        },
+        "options": { "limit": 1 }
+      },
+      "id": "check-duplicate",
+      "name": "¿Ya enviamos DM a este usuario?",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [960, 280],
+      "credentials": { "supabaseApi": { "name": "Supabase API" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "filter-duplicate",
+      "name": "¿Es nuevo? (no duplicar)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1200, 280]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst keyword = item.keyword;\nconst CHECKLIST_URL = $env.CHECKLIST_URL;\nconst CALENDLY_URL = $env.CALENDLY_LINK;\n\nconst messages = {\n  'AUTOMATIZAR': `Hola, gracias por escribir.\n\nTe paso la checklist con las 10 tareas más frecuentes que automatizamos en PYMEs:\n${CHECKLIST_URL}\n\nAntes de que la leas, una pregunta: ¿a qué se dedica tu negocio?`,\n\n  'PROCESO': `Hola, gracias por escribir.\n\nPara mapear bien tu proceso necesito entender un poco más tu negocio. ¿A qué se dedica y cuántas personas tenéis en el equipo?\n\nSi prefieres, puedes reservar directamente una llamada gratuita de 30 min y lo vemos juntos:\n${CALENDLY_URL}`,\n\n  'DEMO': `Hola, gracias por escribir.\n\nPara enseñarte un flujo real funcionando, necesito saber un poco más sobre tu negocio. ¿A qué se dedica?\n\nSi prefieres una llamada de 30 min para verlo en directo:\n${CALENDLY_URL}`\n};\n\nreturn [{\n  ...item,\n  dmText: messages[keyword] || messages['AUTOMATIZAR']\n}];"
+      },
+      "id": "build-message",
+      "name": "Construir mensaje DM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1440, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/me/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "access_token", "value": "={{ $credentials.token }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": {
+          "recipient": { "id": "={{ $json.commenterId }}" },
+          "message": { "text": "={{ $json.dmText }}" },
+          "messaging_type": "RESPONSE"
+        },
+        "options": {}
+      },
+      "id": "send-dm",
+      "name": "Enviar DM vía Instagram Graph API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 200],
+      "credentials": { "httpQueryAuth": { "name": "Instagram Page Token" } }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": "public",
+        "table": "instagram_dm_log",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "commenter_id": "={{ $('build-message').item.json.commenterId }}",
+            "keyword": "={{ $('build-message').item.json.keyword }}",
+            "comment_id": "={{ $('build-message').item.json.commentId }}",
+            "media_id": "={{ $('build-message').item.json.mediaId }}",
+            "comment_text": "={{ $('build-message').item.json.commentText }}",
+            "dm_sent": true,
+            "response_type": "={{ $('build-message').item.json.responseType }}",
+            "sent_at": "={{ new Date().toISOString() }}"
+          }
+        }
+      },
+      "id": "log-supabase",
+      "name": "Registrar en Supabase",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1920, 200],
+      "credentials": { "supabaseApi": { "name": "Supabase API" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "contentType": "json",
+        "body": {
+          "chat_id": "={{$env.TELEGRAM_CHAT_ID}}",
+          "text": "=💬 Keyword Instagram detectada\n\nKeyword: {{ $('build-message').item.json.keyword }}\nUsuario ID: {{ $('build-message').item.json.commenterId }}\nComentario: {{ $('build-message').item.json.commentText }}\n\nDM enviado automáticamente.",
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "notify-telegram",
+      "name": "Notificar por Telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1920, 360]
+    }
+  ],
+  "connections": {
+    "Verificación webhook Meta": {
+      "main": [[{ "node": "Responder hub.challenge", "type": "main", "index": 0 }]]
+    },
+    "Recibir evento Instagram": {
+      "main": [[{ "node": "Parsear comentario y detectar keyword", "type": "main", "index": 0 }]]
+    },
+    "Parsear comentario y detectar keyword": {
+      "main": [[{ "node": "¿Tiene keyword activa?", "type": "main", "index": 0 }]]
+    },
+    "¿Tiene keyword activa?": {
+      "main": [
+        [{ "node": "¿Ya enviamos DM a este usuario?", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "¿Ya enviamos DM a este usuario?": {
+      "main": [[{ "node": "¿Es nuevo? (no duplicar)", "type": "main", "index": 0 }]]
+    },
+    "¿Es nuevo? (no duplicar)": {
+      "main": [
+        [{ "node": "Construir mensaje DM", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Construir mensaje DM": {
+      "main": [[{ "node": "Enviar DM vía Instagram Graph API", "type": "main", "index": 0 }]]
+    },
+    "Enviar DM vía Instagram Graph API": {
+      "main": [[
+        { "node": "Registrar en Supabase", "type": "main", "index": 0 },
+        { "node": "Notificar por Telegram", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

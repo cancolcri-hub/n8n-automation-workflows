@@ -1,0 +1,157 @@
+{
+  "name": "Booking Reminder — Gmail → Calendar + WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [{ "mode": "everyMinute" }]
+        },
+        "filters": {
+          "readStatus": "unread",
+          "sender": ""
+        },
+        "options": {}
+      },
+      "id": "gmail-trigger",
+      "name": "Gmail — Nuevos emails",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "cond1",
+              "leftValue": "={{ $json.subject }}",
+              "rightValue": "re:",
+              "operator": { "type": "string", "operation": "contains" }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "filter-replies",
+      "name": "¿Es una respuesta?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": []
+        },
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-haiku-4-5-20251001\",\n  \"max_tokens\": 512,\n  \"system\": \"Extrae del email si hay una propuesta de reunión o llamada. Devuelve SOLO un JSON con estos campos: {\\\"tiene_cita\\\": true/false, \\\"nombre\\\": \\\"...\\\", \\\"fecha\\\": \\\"YYYY-MM-DD o null\\\", \\\"hora\\\": \\\"HH:MM o null\\\", \\\"resumen\\\": \\\"1 frase con el contexto\\\"}. Si no hay cita clara, devuelve tiene_cita: false.\",\n  \"messages\": [{\"role\": \"user\", \"content\": \"De: {{ $('Gmail — Nuevos emails').item.json.from }}\\nAsunto: {{ $('Gmail — Nuevos emails').item.json.subject }}\\nCuerpo: {{ $('Gmail — Nuevos emails').item.json.text }}\"}]\n}",
+        "options": {}
+      },
+      "id": "claude-extract",
+      "name": "Claude — Extraer cita",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.content[0].text;\nconst clean = raw.replace(/```json|```/g, '').trim();\nconst data = JSON.parse(clean);\nreturn [{ json: data }];"
+      },
+      "id": "parse-json",
+      "name": "Parsear respuesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 220]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "has-date",
+              "leftValue": "={{ $json.tiene_cita }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "check-date",
+      "name": "¿Tiene fecha?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 220]
+    },
+    {
+      "parameters": {
+        "calendar": { "__rl": true, "mode": "list", "value": "primary" },
+        "start": "={{ $json.fecha }}T{{ $json.hora || '10:00' }}:00",
+        "end": "={{ $json.fecha }}T{{ ($json.hora ? $json.hora.split(':')[0] + ':' + ($json.hora.split(':')[1]) : '10:30') }}:00",
+        "additionalFields": {
+          "summary": "=Llamada: {{ $json.nombre }} — Digital Project",
+          "description": "={{ $json.resumen }}\n\nEmail original: {{ $('Gmail — Nuevos emails').item.json.subject }}"
+        }
+      },
+      "id": "create-event",
+      "name": "Google Calendar — Crear evento",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1,
+      "position": [1340, 140]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WHATSAPP_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": \"{{ $env.WHATSAPP_RECIPIENT_PHONE }}\",\n  \"message\": \"📅 Nueva llamada agendada\\n\\n👤 *{{ $('Parsear respuesta').item.json.nombre }}*\\n🗓 {{ $('Parsear respuesta').item.json.fecha }} a las {{ $('Parsear respuesta').item.json.hora }}\\n\\n{{ $('Parsear respuesta').item.json.resumen }}\\n\\nEvento creado en Google Calendar.\"\n}",
+        "options": {}
+      },
+      "id": "whatsapp-notify",
+      "name": "WhatsApp — Avisar a Cristina",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Gmail — Nuevos emails": {
+      "main": [[{ "node": "¿Es una respuesta?", "type": "main", "index": 0 }]]
+    },
+    "¿Es una respuesta?": {
+      "main": [
+        [{ "node": "Claude — Extraer cita", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Claude — Extraer cita": {
+      "main": [[{ "node": "Parsear respuesta", "type": "main", "index": 0 }]]
+    },
+    "Parsear respuesta": {
+      "main": [[{ "node": "¿Tiene fecha?", "type": "main", "index": 0 }]]
+    },
+    "¿Tiene fecha?": {
+      "main": [
+        [
+          { "node": "Google Calendar — Crear evento", "type": "main", "index": 0 },
+          { "node": "WhatsApp — Avisar a Cristina", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}
